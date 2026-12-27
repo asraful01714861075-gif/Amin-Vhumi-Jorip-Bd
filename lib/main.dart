@@ -1,13 +1,10 @@
-
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
-void main() {
-  runApp(const AminSurveyApp());
-}
+void main() => runApp(const AminBhumiApp());
 
-class AminSurveyApp extends StatelessWidget {
-  const AminSurveyApp({super.key});
+class AminBhumiApp extends StatelessWidget {
+  const AminBhumiApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -16,19 +13,16 @@ class AminSurveyApp extends StatelessWidget {
       title: 'আমিন ভূমি জরিপ',
       theme: ThemeData(
         useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF075B46),
-          brightness: Brightness.light,
-        ),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0757A5)),
+        scaffoldBackgroundColor: const Color(0xFFF2F6FA),
+        fontFamily: 'Roboto',
       ),
       home: const SurveyHome(),
     );
   }
 }
 
-enum Direction { north, south, east, west }
-
-enum SurveyMode { draw, target, direct, automatic }
+enum ToolMode { select, point, move, delete, snap }
 
 class SurveyHome extends StatefulWidget {
   const SurveyHome({super.key});
@@ -38,898 +32,705 @@ class SurveyHome extends StatefulWidget {
 }
 
 class _SurveyHomeState extends State<SurveyHome> {
-  final List<Offset> points = [];
-  final TextEditingController scaleController =
-      TextEditingController(text: '1');
-  final TextEditingController targetController =
-      TextEditingController(text: '2');
+  final List<Offset> _points = [];
+  final List<List<Offset>> _history = [];
+  ToolMode _mode = ToolMode.point;
+  bool _closed = false;
+  bool _showGrid = true;
+  bool _snap = true;
+  double _zoom = 1;
+  int? _selectedPoint;
+  int? _selectedEdge;
+  Offset? _lastDrag;
+  final TextEditingController _nameController = TextEditingController();
+  String _landName = 'নতুন জমি';
 
-  Direction direction = Direction.north;
-  SurveyMode mode = SurveyMode.draw;
-
-  int divisions = 2;
-  double directPercent = 50;
-  bool closed = false;
-  String message = 'জমির সীমানার পয়েন্ট বসানো শুরু করুন।';
-
-  List<List<Offset>> parcels = [];
-
-  static const double decimalPerShotok = 435.6;
-  static const double sqftPerKatha = 720;
-  static const double sqftPerBigha = 14400;
-
-  double get scale {
-    return double.tryParse(scaleController.text) ?? 1;
+  double get _perimeter {
+    if (_points.length < 2) return 0;
+    double total = 0;
+    for (int i = 0; i < _points.length - 1; i++) {
+      total += (_points[i + 1] - _points[i]).distance;
+    }
+    if (_closed && _points.length > 2) {
+      total += (_points.first - _points.last).distance;
+    }
+    return total;
   }
 
-  double polygonArea(List<Offset> polygon) {
-    if (polygon.length < 3) return 0;
+  double get _area {
+    if (!_closed || _points.length < 3) return 0;
     double sum = 0;
-
-    for (int i = 0; i < polygon.length; i++) {
-      final a = polygon[i];
-      final b = polygon[(i + 1) % polygon.length];
+    for (int i = 0; i < _points.length; i++) {
+      final a = _points[i];
+      final b = _points[(i + 1) % _points.length];
       sum += a.dx * b.dy - b.dx * a.dy;
     }
-
     return sum.abs() / 2;
   }
 
-  double get totalSqFt => polygonArea(points) * scale * scale;
+  double get _shotok => _area / 435.6;
 
-  double get totalShotok => totalSqFt / decimalPerShotok;
-
-  double areaSqFt(List<Offset> polygon) =>
-      polygonArea(polygon) * scale * scale;
-
-  double getAreaInShotok(List<Offset> polygon) =>
-      areaSqFt(polygon) / decimalPerShotok;
-
-  String get directionName {
-    switch (direction) {
-      case Direction.north:
-        return 'উত্তর';
-      case Direction.south:
-        return 'দক্ষিণ';
-      case Direction.east:
-        return 'পূর্ব';
-      case Direction.west:
-        return 'পশ্চিম';
-    }
+  void _saveHistory() {
+    _history.add(List<Offset>.from(_points));
+    if (_history.length > 40) _history.removeAt(0);
   }
 
-  double coordinate(Offset p) {
-    switch (direction) {
-      case Direction.north:
-        return -p.dy;
-      case Direction.south:
-        return p.dy;
-      case Direction.east:
-        return p.dx;
-      case Direction.west:
-        return -p.dx;
-    }
-  }
-
-  List<Offset> clipPolygon(
-    List<Offset> polygon,
-    double boundary, {
-    required bool keepGreater,
-  }) {
-    if (polygon.length < 3) return [];
-
-    final result = <Offset>[];
-
-    bool inside(Offset p) {
-      final v = coordinate(p);
-      return keepGreater ? v >= boundary : v <= boundary;
-    }
-
-    for (int i = 0; i < polygon.length; i++) {
-      final a = polygon[i];
-      final b = polygon[(i + 1) % polygon.length];
-      final aInside = inside(a);
-      final bInside = inside(b);
-
-      if (aInside && bInside) {
-        result.add(b);
-      } else if (aInside && !bInside) {
-        result.add(intersection(a, b, boundary));
-      } else if (!aInside && bInside) {
-        result.add(intersection(a, b, boundary));
-        result.add(b);
-      }
-    }
-
-    return result;
-  }
-
-  Offset intersection(Offset a, Offset b, double boundary) {
-    final av = coordinate(a);
-    final bv = coordinate(b);
-
-    if ((bv - av).abs() < 0.0000001) return a;
-
-    final t = (boundary - av) / (bv - av);
-    return Offset(
-      a.dx + (b.dx - a.dx) * t,
-      a.dy + (b.dy - a.dy) * t,
-    );
-  }
-
-  double findBoundary(double desiredArea) {
-    final values = points.map(coordinate).toList();
-    double low = values.reduce(math.min);
-    double high = values.reduce(math.max);
-
-    for (int i = 0; i < 70; i++) {
-      final mid = (low + high) / 2;
-      final candidate = clipPolygon(
-        points,
-        mid,
-        keepGreater: true,
-      );
-      final area = polygonArea(candidate) * scale * scale;
-
-      if (area < desiredArea) {
-        low = mid;
-      } else {
-        high = mid;
-      }
-    }
-
-    return (low + high) / 2;
-  }
-
-  void createTargetPlot() {
-    if (!closed || points.length < 3) {
-      showMessage('প্রথমে জমির সীমানা সম্পূর্ণ করুন।');
-      return;
-    }
-
-    final target = double.tryParse(targetController.text);
-    if (target == null || target <= 0) {
-      showMessage('সঠিক কাঙ্ক্ষিত শতাংশ লিখুন।');
-      return;
-    }
-
-    final targetSqFt = target * decimalPerShotok;
-    if (targetSqFt >= totalSqFt) {
-      showMessage('কাঙ্ক্ষিত জমি মূল জমির চেয়ে কম হতে হবে।');
-      return;
-    }
-
-    final boundary = findBoundary(targetSqFt);
-    final selected = clipPolygon(
-      points,
-      boundary,
-      keepGreater: true,
-    );
-    final remaining = clipPolygon(
-      points,
-      boundary,
-      keepGreater: false,
-    );
-
+  void _undo() {
+    if (_history.isEmpty) return;
     setState(() {
-      parcels = [selected, remaining];
-      mode = SurveyMode.target;
-      message = 'লক্ষ্যভিত্তিক প্লট তৈরি হয়েছে।';
+      _points
+        ..clear()
+        ..addAll(_history.removeLast());
+      _closed = false;
+      _selectedPoint = null;
+      _selectedEdge = null;
     });
   }
 
-  void createDirectDivision() {
-    if (!closed || points.length < 3) {
-      showMessage('আগে জমির সীমানা সম্পূর্ণ করুন।');
-      return;
-    }
-
-    final desired = totalSqFt * directPercent / 100;
-    final boundary = findBoundary(desired);
-
-    final first = clipPolygon(
-      points,
-      boundary,
-      keepGreater: true,
-    );
-    final second = clipPolygon(
-      points,
-      boundary,
-      keepGreater: false,
-    );
-
-    setState(() {
-      parcels = [first, second];
-      mode = SurveyMode.direct;
-      message = 'সরাসরি কাটছাঁট সম্পন্ন হয়েছে।';
-    });
+  Offset _snapPoint(Offset p) {
+    if (!_snap) return p;
+    const step = 20.0;
+    return Offset((p.dx / step).round() * step, (p.dy / step).round() * step);
   }
 
-  void createAutomaticDivision() {
-    if (!closed || points.length < 3) {
-      showMessage('আগে জমির সীমানা সম্পূর্ণ করুন।');
+  int? _nearestPoint(Offset p) {
+    for (int i = _points.length - 1; i >= 0; i--) {
+      if ((_points[i] - p).distance < 22 / _zoom) return i;
+    }
+    return null;
+  }
+
+  int? _nearestEdge(Offset p) {
+    if (_points.length < 2) return null;
+    final count = _closed ? _points.length : _points.length - 1;
+    for (int i = 0; i < count; i++) {
+      final a = _points[i];
+      final b = _points[(i + 1) % _points.length];
+      final ab = b - a;
+      final length2 = ab.dx * ab.dx + ab.dy * ab.dy;
+      if (length2 == 0) continue;
+      final t = (((p - a).dx * ab.dx + (p - a).dy * ab.dy) / length2)
+          .clamp(0.0, 1.0);
+      final projection = a + ab * t;
+      if ((projection - p).distance < 16 / _zoom) return i;
+    }
+    return null;
+  }
+
+  void _handleTap(Offset raw) {
+    final p = raw / _zoom;
+    if (_mode == ToolMode.point) {
+      _saveHistory();
+      setState(() {
+        _points.add(_snapPoint(p));
+        _closed = false;
+      });
       return;
     }
-
-    if (divisions < 2 || divisions > 20) {
-      showMessage('২ থেকে ২০ ভাগ নির্বাচন করুন।');
-      return;
-    }
-
-    final cuts = <double>[0];
-    for (int i = 1; i < divisions; i++) {
-      cuts.add(findBoundary(totalSqFt * i / divisions));
-    }
-
-    final values = points.map(coordinate).toList();
-    final minValue = values.reduce(math.min);
-    final maxValue = values.reduce(math.max);
-
-    cuts.add(maxValue + 0.0001);
-
-    final result = <List<Offset>>[];
-
-    for (int i = 0; i < divisions; i++) {
-      final lower = i == 0 ? minValue - 0.0001 : cuts[i];
-      final upper = cuts[i + 1];
-
-      final upperPolygon = clipPolygon(
-        points,
-        upper,
-        keepGreater: false,
-      );
-      final parcel = clipPolygon(
-        upperPolygon,
-        lower,
-        keepGreater: true,
-      );
-
-      if (polygonArea(parcel) > 0.000001) {
-        result.add(parcel);
+    if (_mode == ToolMode.delete) {
+      final point = _nearestPoint(p);
+      if (point != null) {
+        _saveHistory();
+        setState(() {
+          _points.removeAt(point);
+          _closed = false;
+          _selectedPoint = null;
+        });
       }
+      return;
     }
-
+    final point = _nearestPoint(p);
+    final edge = _nearestEdge(p);
     setState(() {
-      parcels = result;
-      mode = SurveyMode.automatic;
-      message = 'স্বয়ংক্রিয় বণ্টন সম্পন্ন হয়েছে।';
+      _selectedPoint = point;
+      _selectedEdge = edge;
+    });
+    if (edge != null) _editEdge(edge);
+  }
+
+  void _handlePanStart(DragStartDetails d) {
+    final p = d.localPosition / _zoom;
+    _lastDrag = p;
+    if (_mode == ToolMode.move) {
+      _saveHistory();
+      return;
+    }
+    if (_mode == ToolMode.select || _mode == ToolMode.snap) {
+      final found = _nearestPoint(p);
+      setState(() => _selectedPoint = found);
+      if (found != null) _saveHistory();
+    }
+  }
+
+  void _handlePanUpdate(DragUpdateDetails d) {
+    if (_lastDrag == null) return;
+    final p = d.localPosition / _zoom;
+    final delta = p - _lastDrag!;
+    if (_mode == ToolMode.move) {
+      setState(() {
+        for (int i = 0; i < _points.length; i++) {
+          _points[i] += delta;
+        }
+      });
+    } else if ((_mode == ToolMode.select || _mode == ToolMode.snap) &&
+        _selectedPoint != null) {
+      setState(() {
+        _points[_selectedPoint!] =
+            _snapPoint(_points[_selectedPoint!] + delta);
+      });
+    }
+    _lastDrag = p;
+  }
+
+  void _handlePanEnd(DragEndDetails d) => _lastDrag = null;
+
+  void _closeBoundary() {
+    if (_points.length < 3) {
+      _message('সীমানা বন্ধ করতে কমপক্ষে ৩টি পয়েন্ট দিন।');
+      return;
+    }
+    setState(() {
+      _closed = true;
+      _selectedEdge = null;
+    });
+    _message('সীমানা বন্ধ হয়েছে। বাহুতে চাপ দিয়ে মাপ সম্পাদনা করুন।');
+  }
+
+  Future<void> _editEdge(int index) async {
+    if (_points.length < 2) return;
+    final next = (index + 1) % _points.length;
+    final current = (_points[next] - _points[index]).distance;
+    final controller = TextEditingController(text: current.toStringAsFixed(2));
+    final value = await showDialog<double>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text('বাহু ${index + 1}-এর দৈর্ঘ্য'),
+        content: TextField(
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: 'দৈর্ঘ্য (ফুট)',
+            hintText: 'যেমন ৫০.৫',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('বাতিল')),
+          FilledButton(
+            onPressed: () {
+              final v = double.tryParse(controller.text.trim());
+              if (v == null || v <= 0) return;
+              Navigator.pop(context, v);
+            },
+            child: const Text('সংরক্ষণ'),
+          ),
+        ],
+      ),
+    );
+    if (value == null) return;
+    _saveHistory();
+    setState(() {
+      final a = _points[index];
+      final b = _points[next];
+      final vector = b - a;
+      final length = vector.distance;
+      if (length > 0) {
+        _points[next] = a + vector / length * value;
+      }
     });
   }
 
-  void showMessage(String text) {
-    setState(() => message = text);
+  void _zoomBy(double factor) {
+    setState(() => _zoom = (_zoom * factor).clamp(0.35, 3.5));
+  }
+
+  void _rotate(double degrees) {
+    if (_points.isEmpty) return;
+    _saveHistory();
+    final center = _points.reduce((a, b) => a + b) / _points.length.toDouble();
+    final angle = degrees * math.pi / 180;
+    setState(() {
+      for (int i = 0; i < _points.length; i++) {
+        final v = _points[i] - center;
+        _points[i] = center +
+            Offset(v.dx * math.cos(angle) - v.dy * math.sin(angle),
+                v.dx * math.sin(angle) + v.dy * math.cos(angle));
+      }
+    });
+  }
+
+  Future<void> _rotateDialog() async {
+    final c = TextEditingController(text: '15');
+    final v = await showDialog<double>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('চিত্র ঘোরান'),
+        content: TextField(
+          controller: c,
+          keyboardType: const TextInputType.numberWithOptions(
+              decimal: true, signed: true),
+          decoration: const InputDecoration(labelText: 'ডিগ্রি (যেমন ১৫ বা -১৫)'),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, double.tryParse(c.text)),
+              child: const Text('ঘোরান')),
+        ],
+      ),
+    );
+    if (v != null) _rotate(v);
+  }
+
+  Future<void> _subdivision(String type) async {
+    if (!_closed || _points.length < 3) {
+      _message('বণ্টনের আগে জমির সীমানা বন্ধ করুন।');
+      return;
+    }
+    final c = TextEditingController(text: '2');
+    final result = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(type),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('মোট জমি: ${_shotok.toStringAsFixed(3)} শতাংশ'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: c,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'কতটি অংশ করতে চান?',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'এই সংস্করণে অংশের সংখ্যা ও সমান ক্ষেত্রফলের হিসাব দেখানো হবে। '
+              'সীমানা কেটে পৃথক প্লট তৈরির জ্যামিতিক বণ্টন পরবর্তী পরীক্ষিত ধাপে যুক্ত হবে।',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () {
+                final n = int.tryParse(c.text);
+                if (n != null && n >= 2 && n <= 100) {
+                  Navigator.pop(context, n);
+                }
+              },
+              child: const Text('হিসাব করুন')),
+        ],
+      ),
+    );
+    if (result != null) {
+      final each = _shotok / result;
+      _message('$resultটি সমান অংশের প্রাথমিক হিসাব: প্রতিটি ${each.toStringAsFixed(3)} শতাংশ।');
+    }
+  }
+
+  void _message(String text) {
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text)),
+      SnackBar(content: Text(text), behavior: SnackBarBehavior.floating),
     );
   }
 
-  void addPoint(Offset p) {
-    if (closed) return;
-    setState(() {
-      points.add(p);
-      parcels.clear();
-      message = '${points.length}টি পয়েন্ট যোগ হয়েছে।';
-    });
+  Widget _tool(String label, IconData icon, VoidCallback onTap,
+      {bool active = false}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: active ? const Color(0xFFDCEBFA) : Colors.white,
+          borderRadius: BorderRadius.circular(10),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: onTap,
+            child: SizedBox(
+              width: 46,
+              height: 44,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon,
+                      size: 19,
+                      color: active
+                          ? const Color(0xFF0757A5)
+                          : const Color(0xFF34495E)),
+                  Text(label,
+                      maxLines: 1,
+                      style: const TextStyle(fontSize: 8.5)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
-  void undo() {
-    if (points.isEmpty) return;
-    setState(() {
-      if (closed) {
-        closed = false;
-      } else {
-        points.removeLast();
-      }
-      parcels.clear();
-    });
+  Widget _toolbar() {
+    return Container(
+      width: 54,
+      margin: const EdgeInsets.all(6),
+      padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 3),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: const [
+          BoxShadow(color: Color(0x18000000), blurRadius: 8)
+        ],
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          children: [
+            _tool('নির্বাচন', Icons.ads_click,
+                () => setState(() => _mode = ToolMode.select),
+                active: _mode == ToolMode.select),
+            _tool('পয়েন্ট', Icons.add_location_alt,
+                () => setState(() => _mode = ToolMode.point),
+                active: _mode == ToolMode.point),
+            _tool('সরান', Icons.open_with,
+                () => setState(() => _mode = ToolMode.move),
+                active: _mode == ToolMode.move),
+            _tool('মুছুন', Icons.delete_outline,
+                () => setState(() => _mode = ToolMode.delete),
+                active: _mode == ToolMode.delete),
+            const Divider(height: 8),
+            _tool('বন্ধ', Icons.polyline, _closeBoundary),
+            _tool('বাহুর মাপ', Icons.straighten, () {
+              if (_selectedEdge != null) {
+                _editEdge(_selectedEdge!);
+              } else {
+                _message('যে বাহুর মাপ দিতে চান, সেই বাহুতে চাপ দিন।');
+              }
+            }),
+            _tool('জুম +', Icons.zoom_in, () => _zoomBy(1.2)),
+            _tool('জুম −', Icons.zoom_out, () => _zoomBy(0.83)),
+            _tool('গ্রিড', Icons.grid_on,
+                () => setState(() => _showGrid = !_showGrid),
+                active: _showGrid),
+            _tool('স্ন্যাপ', Icons.center_focus_strong,
+                () => setState(() {
+                      _snap = !_snap;
+                      _mode = ToolMode.snap;
+                    }),
+                active: _snap),
+            _tool('ঘোরান', Icons.rotate_right, _rotateDialog),
+            _tool('Undo', Icons.undo, _undo),
+            _tool('সব মুছুন', Icons.delete_sweep, () {
+              if (_points.isEmpty) return;
+              _saveHistory();
+              setState(() {
+                _points.clear();
+                _closed = false;
+                _selectedPoint = null;
+              });
+            }),
+          ],
+        ),
+      ),
+    );
   }
 
-  void clearAll() {
-    setState(() {
-      points.clear();
-      parcels.clear();
-      closed = false;
-      mode = SurveyMode.draw;
-      message = 'নতুন জমি আঁকার জন্য প্রস্তুত।';
-    });
-  }
-
-  void closePlot() {
-    if (points.length < 3) {
-      showMessage('কমপক্ষে ৩টি পয়েন্ট প্রয়োজন।');
-      return;
+  Future<void> _renameLand() async {
+    _nameController.text = _landName;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('জমির নাম'),
+        content: TextField(
+          controller: _nameController,
+          decoration: const InputDecoration(
+              hintText: 'জমি/মালিকের নাম', border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, _nameController.text),
+              child: const Text('সংরক্ষণ')),
+        ],
+      ),
+    );
+    if (name != null && name.trim().isNotEmpty) {
+      setState(() => _landName = name.trim());
     }
-    setState(() {
-      closed = true;
-      parcels.clear();
-      message = 'জমির সীমানা বন্ধ করা হয়েছে।';
-    });
-  }
-
-  void selectMode(SurveyMode newMode) {
-    setState(() {
-      mode = newMode;
-      parcels.clear();
-    });
   }
 
   @override
   void dispose() {
-    scaleController.dispose();
-    targetController.dispose();
+    _nameController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFF3F6F5),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF075B46),
+        backgroundColor: const Color(0xFF0757A5),
         foregroundColor: Colors.white,
-        title: const Text(
-          'আমিন ভূমি জরিপ',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
+        title: const Text('আমিন ভূমি জরিপ',
+            style: TextStyle(fontWeight: FontWeight.bold)),
         actions: [
           IconButton(
-            tooltip: 'সেটিংস',
-            icon: const Icon(Icons.settings),
-            onPressed: () => showDialog(
-              context: context,
-              builder: (_) => AlertDialog(
-                title: const Text('জরিপ সেটিংস'),
-                content: TextField(
-                  controller: scaleController,
-                  keyboardType: const TextInputType.numberWithOptions(
-                    decimal: true,
-                  ),
-                  decoration: const InputDecoration(
-                    labelText: 'প্রতি ড্রয়িং ইউনিটে কত ফুট?',
-                    helperText: 'বাস্তব মাপ অনুযায়ী স্কেল নির্ধারণ করুন।',
+              tooltip: 'জমির নাম',
+              onPressed: _renameLand,
+              icon: const Icon(Icons.edit_note)),
+          IconButton(
+              tooltip: 'সেটিংস',
+              onPressed: () => _message('সেটিংস প্যানেল পরবর্তী ধাপে যুক্ত হবে।'),
+              icon: const Icon(Icons.settings)),
+        ],
+      ),
+      body: Column(
+        children: [
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(_landName,
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+                _summary('মোট', '${_shotok.toStringAsFixed(3)} শতাংশ'),
+                const SizedBox(width: 10),
+                _summary('বাহু', '${_perimeter.toStringAsFixed(1)} ফুট'),
+                const SizedBox(width: 10),
+                _summary('জুম', '${(_zoom * 100).round()}%'),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Row(
+              children: [
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTapUp: (d) => _handleTap(d.localPosition),
+                      onPanStart: _handlePanStart,
+                      onPanUpdate: _handlePanUpdate,
+                      onPanEnd: _handlePanEnd,
+                      child: CustomPaint(
+                        size: Size(constraints.maxWidth, constraints.maxHeight),
+                        painter: SurveyPainter(
+                          points: _points,
+                          closed: _closed,
+                          showGrid: _showGrid,
+                          zoom: _zoom,
+                          selectedPoint: _selectedPoint,
+                          selectedEdge: _selectedEdge,
+                          landName: _landName,
+                        ),
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
                   ),
                 ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text('বন্ধ করুন'),
+                _toolbar(),
+              ],
+            ),
+          ),
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.fromLTRB(6, 7, 6, 9),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _bottomAction(
+                    'প্লট তৈরি করে\nবণ্টন করুন',
+                    Icons.account_tree_outlined,
+                    () => _subdivision('প্লট তৈরি করে বণ্টন'),
                   ),
-                  FilledButton(
-                    onPressed: () {
-                      setState(() => parcels.clear());
-                      Navigator.pop(context);
-                    },
-                    child: const Text('সংরক্ষণ'),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: _bottomAction(
+                    'সরাসরি\nবণ্টন',
+                    Icons.call_split,
+                    () => _subdivision('সরাসরি বণ্টন'),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: _bottomAction(
+                    'অটোমেটিক\nবণ্টন',
+                    Icons.auto_awesome,
+                    () => _subdivision('অটোমেটিক বণ্টন'),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            summaryPanel(),
-            Expanded(child: drawingArea()),
-            toolBar(),
-            subdivisionPanel(),
-          ],
-        ),
-      ),
     );
   }
 
-  Widget summaryPanel() {
-    final divided = parcels.fold<double>(
-      0,
-      (sum, parcel) => sum + areaSqFt(parcel),
-    );
-
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-      child: Row(
+  Widget _summary(String title, String value) => Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          summaryItem('মোট জমি', totalShotok),
-          summaryItem('বণ্টিত', divided / decimalPerShotok),
-          summaryItem(
-            'অবশিষ্ট',
-            math.max(0, totalSqFt - divided) / decimalPerShotok,
-          ),
+          Text(title, style: const TextStyle(fontSize: 10, color: Colors.grey)),
+          Text(value,
+              style:
+                  const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
         ],
-      ),
-    );
-  }
+      );
 
-  Widget summaryItem(String title, double value) {
-    return Expanded(
-      child: Column(
-        children: [
-          Text(title, style: const TextStyle(fontSize: 12)),
-          const SizedBox(height: 4),
-          Text(
-            '${value.toStringAsFixed(3)} শতাংশ',
-            style: const TextStyle(
-              color: Color(0xFF075B46),
-              fontWeight: FontWeight.bold,
-              fontSize: 13,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget drawingArea() {
-    return Padding(
-      padding: const EdgeInsets.all(8),
-      child: Container(
-        decoration: BoxDecoration(
-          color: Colors.white,
-          border: Border.all(color: Colors.black12),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return GestureDetector(
-              onTapDown: (details) {
-                if (mode == SurveyMode.draw) {
-                  addPoint(details.localPosition);
-                }
-              },
-              child: CustomPaint(
-                size: Size(
-                  constraints.maxWidth,
-                  constraints.maxHeight,
-                ),
-                painter: LandPainter(
-                  points: points,
-                  closed: closed,
-                  parcels: parcels,
-                  direction: direction,
-                ),
-                child: Center(
-                  child: points.isEmpty
-                      ? const Text(
-                          'এখানে জমির পয়েন্ট বসান\nকমপক্ষে ৩টি পয়েন্ট দিয়ে সীমানা তৈরি করুন',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: Colors.black45),
-                        )
-                      : null,
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  Widget toolBar() {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 5),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            toolButton(Icons.add_location_alt, 'পয়েন্ট', () {
-              selectMode(SurveyMode.draw);
-            }),
-            toolButton(Icons.undo, 'Undo', undo),
-            toolButton(Icons.check_circle_outline, 'সীমানা বন্ধ', closePlot),
-            toolButton(Icons.delete_outline, 'মুছুন', clearAll),
-            toolButton(Icons.grid_on, 'গ্রিড', () {
-              showMessage('গ্রিড টুল পরবর্তী উন্নয়নে যুক্ত হবে।');
-            }),
-            toolButton(Icons.zoom_in, 'Zoom', () {
-              showMessage('উন্নত Zoom নিয়ন্ত্রণ পরবর্তী উন্নয়নে যুক্ত হবে।');
-            }),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget toolButton(
-    IconData icon,
-    String label,
-    VoidCallback action,
-  ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: OutlinedButton(
-        onPressed: action,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 20),
-            Text(label, style: const TextStyle(fontSize: 10)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget subdivisionPanel() {
-    return Container(
-      color: Colors.white,
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: modeButton(
-                  Icons.add_box_outlined,
-                  'প্লট তৈরি করে বণ্টন',
-                  SurveyMode.target,
-                ),
-              ),
-              const SizedBox(width: 5),
-              Expanded(
-                child: modeButton(
-                  Icons.content_cut,
-                  'সরাসরি বণ্টন',
-                  SurveyMode.direct,
-                ),
-              ),
-              const SizedBox(width: 5),
-              Expanded(
-                child: modeButton(
-                  Icons.auto_awesome,
-                  'অটোমেটিক বণ্টন',
-                  SurveyMode.automatic,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              const Text('বণ্টনের দিক: '),
-              const SizedBox(width: 8),
-              Expanded(
-                child: DropdownButton<Direction>(
-                  isExpanded: true,
-                  value: direction,
-                  items: Direction.values.map((d) {
-                    final name = switch (d) {
-                      Direction.north => 'উত্তর',
-                      Direction.south => 'দক্ষিণ',
-                      Direction.east => 'পূর্ব',
-                      Direction.west => 'পশ্চিম',
-                    };
-                    return DropdownMenuItem(
-                      value: d,
-                      child: Text(name),
-                    );
-                  }).toList(),
-                  onChanged: (value) {
-                    if (value != null) {
-                      setState(() {
-                        direction = value;
-                        parcels.clear();
-                      });
-                    }
-                  },
-                ),
-              ),
-            ],
-          ),
-          if (mode == SurveyMode.target) targetControls(),
-          if (mode == SurveyMode.direct) directControls(),
-          if (mode == SurveyMode.automatic) automaticControls(),
-          const SizedBox(height: 5),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 11,
-              color: Color(0xFF075B46),
-            ),
-          ),
-          if (parcels.isNotEmpty) parcelResults(),
-        ],
-      ),
-    );
-  }
-
-  Widget modeButton(
-    IconData icon,
-    String title,
-    SurveyMode selected,
-  ) {
-    final active = mode == selected;
+  Widget _bottomAction(String title, IconData icon, VoidCallback onTap) {
     return FilledButton.tonal(
+      onPressed: onTap,
       style: FilledButton.styleFrom(
-        backgroundColor: active
-            ? const Color(0xFFB9E3D2)
-            : const Color(0xFFF0F3F2),
-        padding: const EdgeInsets.symmetric(
-          vertical: 9,
-          horizontal: 3,
-        ),
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 3),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
-      onPressed: () => selectMode(selected),
       child: Column(
         children: [
           Icon(icon, size: 22),
           const SizedBox(height: 3),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 10),
-          ),
+          Text(title,
+              textAlign: TextAlign.center,
+              style:
+                  const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
         ],
       ),
     );
   }
-
-  Widget targetControls() {
-    return Row(
-      children: [
-        const Expanded(
-          child: Text(
-            'কাঙ্ক্ষিত জমি (শতাংশ)',
-            style: TextStyle(fontWeight: FontWeight.w600),
-          ),
-        ),
-        SizedBox(
-          width: 90,
-          child: TextField(
-            controller: targetController,
-            keyboardType: const TextInputType.numberWithOptions(
-              decimal: true,
-            ),
-            decoration: const InputDecoration(
-              hintText: '২.০০',
-              isDense: true,
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ),
-        const SizedBox(width: 6),
-        FilledButton(
-          onPressed: createTargetPlot,
-          child: const Text('প্লট তৈরি'),
-        ),
-      ],
-    );
-  }
-
-  Widget directControls() {
-    return Column(
-      children: [
-        Text(
-          'কাটার অবস্থান: ${directPercent.toStringAsFixed(1)}%',
-        ),
-        Slider(
-          value: directPercent,
-          min: 1,
-          max: 99,
-          onChanged: (value) {
-            setState(() {
-              directPercent = value;
-              parcels.clear();
-            });
-          },
-        ),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: createDirectDivision,
-            icon: const Icon(Icons.content_cut),
-            label: const Text('নির্বাচিত অবস্থানে কাটুন'),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget automaticControls() {
-    return Row(
-      children: [
-        const Text('কয় ভাগ করবেন?'),
-        const SizedBox(width: 10),
-        DropdownButton<int>(
-          value: divisions,
-          items: List.generate(19, (i) => i + 2)
-              .map(
-                (n) => DropdownMenuItem(
-                  value: n,
-                  child: Text('$n ভাগ'),
-                ),
-              )
-              .toList(),
-          onChanged: (value) {
-            if (value != null) {
-              setState(() {
-                divisions = value;
-                parcels.clear();
-              });
-            }
-          },
-        ),
-        const Spacer(),
-        FilledButton.icon(
-          onPressed: createAutomaticDivision,
-          icon: const Icon(Icons.auto_awesome),
-          label: const Text('বণ্টন করুন'),
-        ),
-      ],
-    );
-  }
-
-  Widget parcelResults() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Divider(),
-        const Text(
-          'বণ্টনের ফলাফল',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        ...List.generate(parcels.length, (i) {
-          final sqft = areaSqFt(parcels[i]);
-          final shotok = sqft / decimalPerShotok;
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 3),
-            child: Row(
-              children: [
-                Text('প্লট ${i + 1}'),
-                const Spacer(),
-                Text('${shotok.toStringAsFixed(4)} শতাংশ'),
-                const SizedBox(width: 8),
-                Text('${sqft.toStringAsFixed(2)} বর্গফুট'),
-              ],
-            ),
-          );
-        }),
-        const SizedBox(height: 5),
-        Text(
-          '১ কাঠা = $sqftPerKatha বর্গফুট | '
-          '১ বিঘা = $sqftPerBigha বর্গফুট',
-          style: const TextStyle(fontSize: 10, color: Colors.black54),
-        ),
-      ],
-    );
-  }
 }
 
-class LandPainter extends CustomPainter {
+class SurveyPainter extends CustomPainter {
   final List<Offset> points;
   final bool closed;
-  final List<List<Offset>> parcels;
-  final Direction direction;
+  final bool showGrid;
+  final double zoom;
+  final int? selectedPoint;
+  final int? selectedEdge;
+  final String landName;
 
-  LandPainter({
+  SurveyPainter({
     required this.points,
     required this.closed,
-    required this.parcels,
-    required this.direction,
+    required this.showGrid,
+    required this.zoom,
+    required this.selectedPoint,
+    required this.selectedEdge,
+    required this.landName,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final gridPaint = Paint()
-      ..color = const Color(0xFFE9EFEC)
-      ..strokeWidth = 0.6;
+    canvas.drawColor(const Color(0xFFFBFDFF), BlendMode.src);
+    canvas.save();
+    canvas.scale(zoom);
 
-    for (double x = 0; x < size.width; x += 25) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    if (showGrid) {
+      final gridPaint = Paint()
+        ..color = const Color(0xFFE4EBF2)
+        ..strokeWidth = 0.7 / zoom;
+      for (double x = 0; x < size.width / zoom; x += 20) {
+        canvas.drawLine(Offset(x, 0), Offset(x, size.height / zoom), gridPaint);
+      }
+      for (double y = 0; y < size.height / zoom; y += 20) {
+        canvas.drawLine(Offset(0, y), Offset(size.width / zoom, y), gridPaint);
+      }
     }
-    for (double y = 0; y < size.height; y += 25) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
-    }
 
-    if (parcels.isNotEmpty) {
-      final colors = [
-        const Color(0xFF42A77B),
-        const Color(0xFFFFC15A),
-        const Color(0xFF69A9DB),
-        const Color(0xFFD28AD0),
-        const Color(0xFFE58C68),
-      ];
+    if (points.isNotEmpty) {
+      final path = Path()..moveTo(points.first.dx, points.first.dy);
+      for (int i = 1; i < points.length; i++) {
+        path.lineTo(points[i].dx, points[i].dy);
+      }
+      if (closed && points.length > 2) path.close();
 
-      for (int i = 0; i < parcels.length; i++) {
-        drawPolygon(
-          canvas,
-          parcels[i],
-          colors[i % colors.length],
+      if (closed) {
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = const Color(0x332B91D1)
+            ..style = PaintingStyle.fill,
         );
       }
-    } else if (points.length >= 2) {
-      final path = Path()
-        ..moveTo(points.first.dx, points.first.dy);
-
-      for (final p in points.skip(1)) {
-        path.lineTo(p.dx, p.dy);
-      }
-
-      if (closed) path.close();
-
       canvas.drawPath(
         path,
         Paint()
-          ..color = const Color(0xFF075B46)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 3,
+          ..color = const Color(0xFF0757A5)
+          ..strokeWidth = 2.4 / zoom
+          ..style = PaintingStyle.stroke,
       );
+
+      if (closed && points.length > 2) {
+        canvas.drawLine(
+          points.last,
+          points.first,
+          Paint()
+            ..color = const Color(0xFF0757A5)
+            ..strokeWidth = 2.4 / zoom,
+        );
+      }
+
+      for (int i = 0; i < points.length; i++) {
+        final p = points[i];
+        canvas.drawCircle(
+          p,
+          (i == selectedPoint ? 7 : 5) / zoom,
+          Paint()
+            ..color = i == selectedPoint
+                ? const Color(0xFFFF8A00)
+                : const Color(0xFF0757A5),
+        );
+        _text(canvas, '${i + 1}', p + Offset(7 / zoom, -15 / zoom),
+            10 / zoom, const Color(0xFF18344D));
+      }
+
+      if (closed) {
+        for (int i = 0; i < points.length; i++) {
+          final a = points[i];
+          final b = points[(i + 1) % points.length];
+          final mid = (a + b) / 2;
+          final length = (b - a).distance;
+          _text(canvas, '${length.toStringAsFixed(1)} ft', mid,
+              11 / zoom, selectedEdge == i ? Colors.deepOrange : Colors.black87);
+        }
+        final center =
+            points.reduce((a, b) => a + b) / points.length.toDouble();
+        _text(canvas, landName, center, 14 / zoom, const Color(0xFF0757A5));
+      }
+    } else {
+      _text(canvas, 'পয়েন্ট টুল নির্বাচন করে জমির কোণগুলোতে চাপ দিন',
+          Offset(18, size.height / zoom / 2), 13, Colors.blueGrey);
     }
+    canvas.restore();
+  }
 
-    for (int i = 0; i < points.length; i++) {
-      canvas.drawCircle(
-        points[i],
-        5,
-        Paint()..color = const Color(0xFF075B46),
-      );
-
-      final text = TextPainter(
-        text: TextSpan(
-          text: '${i + 1}',
-          style: const TextStyle(
-            color: Colors.black87,
-            fontSize: 11,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-
-      text.paint(
-        canvas,
-        points[i] + const Offset(7, -17),
-      );
-    }
-
-    final north = TextPainter(
-      text: const TextSpan(
-        text: 'N ↑',
+  void _text(Canvas canvas, String value, Offset at, double fontSize, Color color) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: value,
         style: TextStyle(
-          color: Colors.black87,
-          fontWeight: FontWeight.bold,
+          color: color,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w600,
+          backgroundColor: const Color(0xCCFFFFFF),
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-
-    north.paint(canvas, const Offset(12, 12));
-  }
-
-  void drawPolygon(
-    Canvas canvas,
-    List<Offset> polygon,
-    Color color,
-  ) {
-    if (polygon.length < 3) return;
-
-    final path = Path()..moveTo(polygon.first.dx, polygon.first.dy);
-
-    for (final p in polygon.skip(1)) {
-      path.lineTo(p.dx, p.dy);
-    }
-
-    path.close();
-
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color.withOpacity(0.40)
-        ..style = PaintingStyle.fill,
-    );
-
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = color
-        ..strokeWidth = 2.5
-        ..style = PaintingStyle.stroke,
-    );
+    painter.paint(canvas, at);
   }
 
   @override
-  bool shouldRepaint(covariant LandPainter oldDelegate) => true;
+  bool shouldRepaint(covariant SurveyPainter oldDelegate) => true;
 }
