@@ -1,64 +1,55 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
-void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  runApp(const AminBhumiJorip());
-}
+void main() => runApp(const AminBhumiJoripApp());
 
-class AminBhumiJorip extends StatelessWidget {
-  const AminBhumiJorip({super.key});
-
+class AminBhumiJoripApp extends StatelessWidget {
+  const AminBhumiJoripApp({super.key});
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      title: 'আমিন ভূমি জরিপ',
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF00BFA5),
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        title: 'আমিন ভূমি জরিপ',
+        theme: ThemeData(
           brightness: Brightness.dark,
+          scaffoldBackgroundColor: const Color(0xFF101817),
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: const Color(0xFF00BFA5),
+            brightness: Brightness.dark,
+          ),
+          useMaterial3: true,
         ),
-        useMaterial3: true,
-      ),
-      home: const SurveyScreen(),
-    );
-  }
+        home: const SurveyHome(),
+      );
 }
 
-class SurveyScreen extends StatefulWidget {
-  const SurveyScreen({super.key});
-
+class SurveyHome extends StatefulWidget {
+  const SurveyHome({super.key});
   @override
-  State<SurveyScreen> createState() => _SurveyScreenState();
+  State<SurveyHome> createState() => _SurveyHomeState();
 }
 
-class _SurveyScreenState extends State<SurveyScreen> {
-  final List<Offset> points = [];
-  final List<List<Offset>> undoStack = [];
-  final List<List<Offset>> redoStack = [];
-  // A separate entered value is kept for each edge index.
-  final Map<int, double> edgeMeasurements = {};
-
-  final TextEditingController nameController =
-      TextEditingController(text: 'নতুন জমি');
-
-  int selectedPoint = -1;
-  int selectedEdge = -1;
-  int selectedTool = 0;
-  bool closed = false;
-  bool showDimensions = true;
-
-  // This is the drawing calibration scale. Editing an edge never changes it.
-  double scale = 1.0;
-  double allocatedArea = 0;
+class _SurveyHomeState extends State<SurveyHome> {
+  static const mint = Color(0xFF64FFDA);
+  final nameController = TextEditingController(text: 'নতুন জমি');
+  final List<Offset> points = [
+    const Offset(0, 0),
+    const Offset(237.42, 0),
+    const Offset(237.42, 312.72),
+    const Offset(1.2, 309.8),
+  ];
+  double allocatedSqFt = 0;
+  int selectedEdge = 0;
+  int draggingVertex = -1;
+  bool showGrid = true;
+  bool showLengths = true;
+  bool addPointMode = false;
   String unit = 'শতাংশ';
+  String message = 'বাহুতে ট্যাপ করে মাপ সম্পাদনা করুন';
 
-  double get pixelArea {
-    if (!closed || points.length < 3) return 0;
-    double sum = 0;
-    for (int i = 0; i < points.length; i++) {
+  double get areaSqFt {
+    if (points.length < 3) return 0;
+    var sum = 0.0;
+    for (var i = 0; i < points.length; i++) {
       final a = points[i];
       final b = points[(i + 1) % points.length];
       sum += a.dx * b.dy - b.dx * a.dy;
@@ -66,760 +57,262 @@ class _SurveyScreenState extends State<SurveyScreen> {
     return sum.abs() / 2;
   }
 
-  double get areaSqFt => pixelArea * scale * scale;
+  double get totalShotangsho => areaSqFt / 435.6;
+  double get allocatedShotangsho => allocatedSqFt / 435.6;
+  double get remainingShotangsho => math.max(0, areaSqFt - allocatedSqFt) / 435.6;
+  String fmt(double n) => n.toStringAsFixed(3);
+  double length(Offset a, Offset b) => (b - a).distance;
 
-  double get area {
-    switch (unit) {
-      case 'শতাংশ':
-        return areaSqFt / 435.6;
-      case 'কাঠা':
-        return areaSqFt / 720;
-      case 'বিঘা':
-        return areaSqFt / 14400;
-      case 'একর':
-        return areaSqFt / 43560;
-      default:
-        return areaSqFt;
+  Rect get worldBounds {
+    final xs = points.map((p) => p.dx);
+    final ys = points.map((p) => p.dy);
+    return Rect.fromLTRB(xs.reduce(math.min) - 20, ys.reduce(math.min) - 20,
+        xs.reduce(math.max) + 20, ys.reduce(math.max) + 20);
+  }
+
+  Offset toWorld(Offset p, Size size) {
+    final r = worldBounds;
+    final scale = math.min((size.width - 44) / r.width, (size.height - 44) / r.height);
+    final ox = (size.width - r.width * scale) / 2 - r.left * scale;
+    final oy = (size.height - r.height * scale) / 2 - r.top * scale;
+    return Offset((p.dx - ox) / scale, (p.dy - oy) / scale);
+  }
+
+  Offset toScreen(Offset p, Size size) {
+    final r = worldBounds;
+    final scale = math.min((size.width - 44) / r.width, (size.height - 44) / r.height);
+    final ox = (size.width - r.width * scale) / 2 - r.left * scale;
+    final oy = (size.height - r.height * scale) / 2 - r.top * scale;
+    return Offset(p.dx * scale + ox, p.dy * scale + oy);
+  }
+
+  int nearestVertex(Offset p, Size size) {
+    final w = toWorld(p, size);
+    var best = -1;
+    var bestDistance = double.infinity;
+    for (var i = 0; i < points.length; i++) {
+      final d = length(w, points[i]);
+      if (d < bestDistance) { bestDistance = d; best = i; }
     }
+    return bestDistance < 32 ? best : -1;
   }
 
-  String get formattedArea => area.toStringAsFixed(3);
-
-  void message(String text) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text), duration: const Duration(seconds: 2)),
-    );
-  }
-
-  double distance(Offset a, Offset b) => (a - b).distance;
-
-  void saveUndo() {
-    undoStack.add(List<Offset>.from(points));
-    if (undoStack.length > 40) undoStack.removeAt(0);
-    redoStack.clear();
-  }
-
-  void undo() {
-    if (undoStack.isEmpty) return;
-    redoStack.add(List<Offset>.from(points));
-    setState(() {
-      points
-        ..clear()
-        ..addAll(undoStack.removeLast());
-      closed = points.length >= 3;
-      selectedPoint = -1;
-      selectedEdge = -1;
-      // Geometry history changed; old edge indices may no longer identify
-      // the same physical sides, so stale measurements are discarded.
-      edgeMeasurements.clear();
-      allocatedArea = 0;
-    });
-  }
-
-  void redo() {
-    if (redoStack.isEmpty) return;
-    undoStack.add(List<Offset>.from(points));
-    setState(() {
-      points
-        ..clear()
-        ..addAll(redoStack.removeLast());
-      closed = points.length >= 3;
-      selectedPoint = -1;
-      selectedEdge = -1;
-      edgeMeasurements.clear();
-      allocatedArea = 0;
-    });
-  }
-
-  void addPoint(Offset p) {
-    if (closed) return;
-    saveUndo();
-    setState(() {
-      points.add(p);
-      selectedPoint = points.length - 1;
-      selectedEdge = -1;
-    });
-  }
-
-  void finishShape() {
-    if (points.length < 3) {
-      message('কমপক্ষে ৩টি পয়েন্ট প্রয়োজন।');
-      return;
-    }
-    saveUndo();
-    setState(() {
-      closed = true;
-      selectedPoint = -1;
-    });
-    message('জমির সীমানা সম্পন্ন হয়েছে।');
-  }
-
-  void clearShape() {
-    if (points.isEmpty) return;
-    saveUndo();
-    setState(() {
-      points.clear();
-      edgeMeasurements.clear();
-      closed = false;
-      selectedPoint = -1;
-      selectedEdge = -1;
-      allocatedArea = 0;
-    });
-  }
-
-  void selectEdge(Offset position) {
-    double best = 22;
-    int index = -1;
-    final count = closed ? points.length : points.length - 1;
-
-    for (int i = 0; i < count; i++) {
+  int nearestEdge(Offset p, Size size) {
+    final w = toWorld(p, size);
+    var best = -1;
+    var bestDistance = double.infinity;
+    for (var i = 0; i < points.length; i++) {
       final a = points[i];
       final b = points[(i + 1) % points.length];
       final ab = b - a;
-      final ap = position - a;
-      final denominator = ab.dx * ab.dx + ab.dy * ab.dy;
-      if (denominator == 0) continue;
-      final t = ((ap.dx * ab.dx + ap.dy * ab.dy) / denominator)
-          .clamp(0.0, 1.0);
-      final nearest = a + ab * t;
-      final d = distance(position, nearest);
-      if (d < best) {
-        best = d;
-        index = i;
-      }
+      final denom = ab.dx * ab.dx + ab.dy * ab.dy;
+      final t = denom == 0 ? 0.0 : (((w.dx - a.dx) * ab.dx + (w.dy - a.dy) * ab.dy) / denom).clamp(0.0, 1.0);
+      final q = a + ab * t;
+      final d = length(w, q);
+      if (d < bestDistance) { bestDistance = d; best = i; }
     }
-
-    setState(() {
-      selectedEdge = index;
-      selectedPoint = -1;
-    });
-    if (index >= 0) editEdge(index);
+    return bestDistance < 22 ? best : -1;
   }
 
-  Future<void> editEdge(int index) async {
-    if (index < 0 || index >= points.length) return;
-    final current = edgeMeasurements[index] ??
-        distance(points[index], points[(index + 1) % points.length]) * scale;
-    final controller =
-        TextEditingController(text: current.toStringAsFixed(2));
-
-    final result = await showDialog<double>(
+  void editEdge(int i) {
+    final controller = TextEditingController(text: length(points[i], points[(i + 1) % points.length]).toStringAsFixed(2));
+    showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: Text('বাহু ${index + 1} সম্পাদনা'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('এই বাহুর দৈর্ঘ্য ফুটে লিখুন'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                labelText: 'দৈর্ঘ্য (ফুট)',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'এই মানটি শুধু নির্বাচিত বাহুর জন্য সংরক্ষিত হবে। '
-              'অন্য বাহুর মাপ পরিবর্তন হবে না।',
-              style: TextStyle(fontSize: 12, color: Colors.white70),
-            ),
-          ],
+        title: Text('বাহু ${i + 1} এর মাপ'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(labelText: 'দৈর্ঘ্য (ফুট)', suffixText: 'ft'),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('বাতিল'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('বাতিল')),
           FilledButton(
             onPressed: () {
               final value = double.tryParse(controller.text.trim());
-              if (value != null && value > 0 && value.isFinite) {
-                Navigator.pop(dialogContext, value);
+              if (value == null || !value.isFinite || value <= 0 || value > 100000) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('সঠিক দৈর্ঘ্য লিখুন।')));
+                return;
               }
+              setState(() {
+                final next = (i + 1) % points.length;
+                final a = points[i];
+                final old = length(a, points[next]);
+                if (old > 0) points[next] = a + (points[next] - a) / old * value;
+                selectedEdge = i;
+                message = 'বাহুর দৈর্ঘ্য পরিবর্তন হয়েছে; নকশার ক্ষেত্রফল পুনর্গণনা করা হয়েছে';
+              });
+              Navigator.pop(dialogContext);
             },
             child: const Text('সংরক্ষণ'),
           ),
         ],
       ),
     );
-
-    if (result != null && mounted) {
-      setState(() {
-        edgeMeasurements[index] = result;
-        selectedEdge = index;
-      });
-    }
   }
 
-  void deleteSelected() {
-    if (selectedPoint < 0 || selectedPoint >= points.length) {
-      message('মুছে ফেলার জন্য একটি পয়েন্ট নির্বাচন করুন।');
-      return;
-    }
-    saveUndo();
-    setState(() {
-      points.removeAt(selectedPoint);
-      selectedPoint = -1;
-      closed = points.length >= 3 && closed;
-      // Removing a vertex changes edge numbering.
-      edgeMeasurements.clear();
-      allocatedArea = 0;
-    });
-  }
-
-  void movePoint(Offset position) {
-    if (selectedPoint < 0 || selectedPoint >= points.length) return;
-    setState(() {
-      points[selectedPoint] = position;
-      // Keep separately entered side lengths; moving a point changes the
-      // drawing geometry, not the stored survey annotations.
-    });
-  }
-
-  void setUnit(String? value) {
-    if (value != null) setState(() => unit = value);
-  }
-
-  Future<void> changeScale() async {
-    final controller = TextEditingController(text: scale.toStringAsFixed(4));
-    final result = await showDialog<double>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('স্কেল নির্ধারণ'),
-        content: TextField(
-          controller: controller,
-          keyboardType:
-              const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: 'প্রতি ড্রয়িং ইউনিটে ফুট',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('বাতিল'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final value = double.tryParse(controller.text.trim());
-              if (value != null && value > 0 && value.isFinite) {
-                Navigator.pop(dialogContext, value);
-              }
-            },
-            child: const Text('ঠিক আছে'),
-          ),
-        ],
-      ),
-    );
-    if (result != null && mounted) setState(() => scale = result);
-  }
-
-  Future<void> divideLand(int mode) async {
-    if (!closed || points.length < 3) {
-      message('প্রথমে জমির আকৃতি সম্পূর্ণ আঁকুন।');
-      return;
-    }
-    final controller = TextEditingController(text: '50');
-    final result = await showDialog<double>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text([
-          'প্লট তৈরি করে বণ্টন করুন',
-          'সরাসরি বণ্টন',
-          'অটোমেটিক বণ্টন',
-        ][mode]),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('মোট জমির কত শতাংশ বরাদ্দ করবেন?'),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              keyboardType:
-                  const TextInputType.numberWithOptions(decimal: true),
-              decoration: const InputDecoration(
-                suffixText: '%',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('বাতিল'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final value = double.tryParse(controller.text.trim());
-              if (value != null && value > 0 && value <= 100) {
-                Navigator.pop(dialogContext, value);
-              }
-            },
-            child: const Text('হিসাব করুন'),
-          ),
-        ],
-      ),
-    );
-    if (result == null || !mounted) return;
-    setState(() => allocatedArea = area * result / 100);
-    if (!mounted) return;
+  void allocate(String mode) {
+    final controller = TextEditingController();
     showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('বণ্টনের হিসাব'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('মোট জমি: $formattedArea $unit'),
-            Text('বরাদ্দ: ${allocatedArea.toStringAsFixed(3)} $unit'),
-            Text('অবশিষ্ট: ${(area - allocatedArea).toStringAsFixed(3)} $unit'),
-            const SizedBox(height: 12),
-            const Text(
-              'সতর্কতা: এই সংস্করণে বণ্টন ক্ষেত্রফলের হিসাব দেখায়; '
-              'এখনো জমির সীমানা কেটে পৃথক জ্যামিতিক প্লট তৈরি করে না।',
-              style: TextStyle(color: Colors.orangeAccent),
-            ),
-          ],
-        ),
+        title: Text(mode),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('মোট জমি: ${fmt(totalShotangsho)} শতাংশ'),
+          Text('অবশিষ্ট: ${fmt(remainingShotangsho)} শতাংশ'),
+          const SizedBox(height: 12),
+          TextField(controller: controller, keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: const InputDecoration(labelText: 'বণ্টনের পরিমাণ', suffixText: 'শতাংশ')),
+          const SizedBox(height: 8),
+          const Text('এটি আপাতত বণ্টনের হিসাব সংরক্ষণ করে; জমির ভেতরে সীমানা কেটে নতুন প্লট তৈরি করে না.',
+              style: TextStyle(fontSize: 12, color: Colors.orangeAccent)),
+        ]),
         actions: [
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('ঠিক আছে'),
-          ),
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('বাতিল')),
+          FilledButton(onPressed: () {
+            final value = double.tryParse(controller.text.trim());
+            if (value == null || !value.isFinite || value <= 0 || value > remainingShotangsho) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('পরিমাণটি অবশিষ্ট জমির মধ্যে হতে হবে।')));
+              return;
+            }
+            setState(() { allocatedSqFt += value * 435.6; message = '$mode: ${fmt(value)} শতাংশ হিসাব সংরক্ষিত'; });
+            Navigator.pop(dialogContext);
+          }, child: const Text('সংরক্ষণ')),
         ],
       ),
     );
   }
 
-  Widget toolButton(
-    IconData icon,
-    String label,
-    VoidCallback action, {
-    bool active = false,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Tooltip(
-        message: label,
-        child: IconButton.filledTonal(
-          style: IconButton.styleFrom(
-            backgroundColor:
-                active ? Colors.teal : const Color(0xFF263A45),
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ),
-          onPressed: action,
-          icon: Icon(icon, size: 21),
-        ),
-      ),
-    );
+  void resetPlot() {
+    setState(() {
+      points..clear()..addAll([const Offset(0, 0), const Offset(237.42, 0), const Offset(237.42, 312.72), const Offset(1.2, 309.8)]);
+      allocatedSqFt = 0;
+      selectedEdge = 0;
+      message = 'প্রাথমিক নকশা ফিরিয়ে আনা হয়েছে';
+    });
   }
 
-  Widget actionButton(IconData icon, String title, VoidCallback action) {
-    return Expanded(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 3),
-        child: FilledButton.tonal(
-          style: FilledButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-          ),
-          onPressed: action,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 23),
-              const SizedBox(height: 4),
-              Text(
-                title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(fontSize: 10),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+  void showSettings() {
+    showModalBottomSheet<void>(context: context, backgroundColor: const Color(0xFF20383D), builder: (ctx) => SafeArea(
+      child: StatefulBuilder(builder: (ctx, setSheet) => Padding(padding: const EdgeInsets.all(18), child: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('নকশা সেটিংস', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: mint)),
+        SwitchListTile(title: const Text('গ্রিড দেখান'), value: showGrid, onChanged: (v) { setState(() => showGrid = v); setSheet(() {}); }),
+        SwitchListTile(title: const Text('বাহুর মাপ দেখান'), value: showLengths, onChanged: (v) { setState(() => showLengths = v); setSheet(() {}); }),
+        ListTile(leading: const Icon(Icons.restart_alt), title: const Text('বণ্টনের হিসাব রিসেট'), onTap: () { setState(() { allocatedSqFt = 0; message = 'বণ্টনের হিসাব রিসেট হয়েছে'; }); Navigator.pop(ctx); }),
+      ]))),
+    ));
   }
 
   @override
-  void dispose() {
-    nameController.dispose();
-    super.dispose();
-  }
+  void dispose() { nameController.dispose(); super.dispose(); }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'আমিন ভূমি জরিপ',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: const Color(0xFF102A36),
-        actions: [
-          IconButton(
-            tooltip: 'সেটিংস',
-            onPressed: changeScale,
-            icon: const Icon(Icons.settings),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              margin: const EdgeInsets.all(8),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF173B46),
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  _summary('মোট জমি', formattedArea),
-                  _summary('বণ্টিত', allocatedArea.toStringAsFixed(3)),
-                  _summary(
-                    'অবশিষ্ট',
-                    (area - allocatedArea).toStringAsFixed(3),
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: nameController,
-                      decoration: const InputDecoration(
-                        prefixIcon: Icon(Icons.landscape),
-                        hintText: 'জমির নাম',
-                        isDense: true,
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  DropdownButton<String>(
-                    value: unit,
-                    items: ['শতাংশ', 'বর্গফুট', 'কাঠা', 'বিঘা', 'একর']
-                        .map((v) => DropdownMenuItem(
-                              value: v,
-                              child: Text(v),
-                            ))
-                        .toList(),
-                    onChanged: setUnit,
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Row(
-                children: [
-                  Expanded(
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        return GestureDetector(
-                          onTapDown: (details) {
-                            final p = details.localPosition;
-                            if (selectedTool == 0) {
-                              if (closed) {
-                                selectEdge(p);
-                              } else {
-                                addPoint(p);
-                              }
-                            }
-                          },
-                          onPanStart: (details) {
-                            if (selectedTool != 1) return;
-                            saveUndo();
-                            final p = details.localPosition;
-                            double best = 25;
-                            selectedPoint = -1;
-                            for (int i = 0; i < points.length; i++) {
-                              final d = distance(p, points[i]);
-                              if (d < best) {
-                                best = d;
-                                selectedPoint = i;
-                              }
-                            }
-                          },
-                          onPanUpdate: (details) {
-                            if (selectedTool == 1 && selectedPoint >= 0) {
-                              movePoint(details.localPosition);
-                            }
-                          },
-                          onPanEnd: (_) {
-                            if (selectedTool == 1) {
-                              setState(() => selectedPoint = -1);
-                            }
-                          },
-                          child: CustomPaint(
-                            size: Size(
-                              constraints.maxWidth,
-                              constraints.maxHeight,
-                            ),
-                            painter: SurveyPainter(
-                              points: points,
-                              closed: closed,
-                              selectedPoint: selectedPoint,
-                              selectedEdge: selectedEdge,
-                              showDimensions: showDimensions,
-                              scale: scale,
-                              edgeMeasurements: edgeMeasurements,
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-                  ),
-                  Container(
-                    width: 58,
-                    color: const Color(0xFF142C38),
-                    child: SingleChildScrollView(
-                      child: Column(
-                        children: [
-                          const SizedBox(height: 8),
-                          toolButton(
-                            Icons.touch_app,
-                            'নির্বাচন ও আঁকা',
-                            () => setState(() => selectedTool = 0),
-                            active: selectedTool == 0,
-                          ),
-                          toolButton(
-                            Icons.open_with,
-                            'পয়েন্ট সরান',
-                            () => setState(() => selectedTool = 1),
-                            active: selectedTool == 1,
-                          ),
-                          toolButton(Icons.undo, 'Undo', undo),
-                          toolButton(Icons.redo, 'Redo', redo),
-                          toolButton(
-                            Icons.delete_outline,
-                            'পয়েন্ট মুছুন',
-                            deleteSelected,
-                          ),
-                          toolButton(Icons.straighten, 'স্কেল', changeScale),
-                          toolButton(
-                            Icons.visibility,
-                            'মাপ দেখান/লুকান',
-                            () => setState(
-                              () => showDimensions = !showDimensions,
-                            ),
-                            active: showDimensions,
-                          ),
-                          toolButton(
-                            Icons.check_circle_outline,
-                            'আকৃতি সম্পূর্ণ',
-                            finishShape,
-                          ),
-                          toolButton(
-                            Icons.restart_alt,
-                            'নতুন আঁকুন',
-                            clearShape,
-                          ),
-                          const SizedBox(height: 10),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Container(
-              margin: const EdgeInsets.fromLTRB(5, 5, 5, 8),
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-              decoration: BoxDecoration(
-                color: const Color(0xFF102A36),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.teal.shade700),
-              ),
-              child: Row(
-                children: [
-                  actionButton(
-                    Icons.grid_view,
-                    'প্লট তৈরি করে বণ্টন করুন',
-                    () => divideLand(0),
-                  ),
-                  actionButton(
-                    Icons.call_split,
-                    'সরাসরি বণ্টন',
-                    () => divideLand(1),
-                  ),
-                  actionButton(
-                    Icons.auto_awesome,
-                    'অটোমেটিক বণ্টন',
-                    () => divideLand(2),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
+      appBar: AppBar(backgroundColor: const Color(0xFF18383F), title: const Text('আমিন ভূমি জরিপ', style: TextStyle(fontWeight: FontWeight.bold)),
+        actions: [IconButton(onPressed: showSettings, icon: const Icon(Icons.settings, size: 28))]),
+      body: SafeArea(child: Column(children: [
+        Container(margin: const EdgeInsets.fromLTRB(12, 8, 12, 8), padding: const EdgeInsets.symmetric(vertical: 14),
+          decoration: BoxDecoration(color: const Color(0xFF193B43), borderRadius: BorderRadius.circular(20)),
+          child: Row(children: [summary('মোট জমি', totalShotangsho), summary('বণ্টিত', allocatedShotangsho), summary('অবশিষ্ট', remainingShotangsho)])),
+        Padding(padding: const EdgeInsets.fromLTRB(14, 0, 14, 8), child: Row(children: [
+          Expanded(child: TextField(controller: nameController, decoration: const InputDecoration(prefixIcon: Icon(Icons.landscape), filled: true,
+            fillColor: Color(0xFF111918), border: OutlineInputBorder(), contentPadding: EdgeInsets.symmetric(vertical: 10)))),
+          const SizedBox(width: 8),
+          DropdownButton<String>(value: unit, dropdownColor: const Color(0xFF193B43), items: const ['শতাংশ', 'বর্গফুট', 'কাঠা', 'বিঘা', 'একর'].map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), onChanged: (v) => setState(() => unit = v ?? 'শতাংশ')),
+        ])),
+        Expanded(child: Row(children: [
+          Expanded(child: LayoutBuilder(builder: (context, constraints) {
+            final size = constraints.biggest;
+            return GestureDetector(
+              onTapUp: (details) {
+                if (addPointMode) {
+                  if (points.length < 30) setState(() { points.insert(points.length - 1, toWorld(details.localPosition, size)); message = 'নতুন কোণ যোগ হয়েছে'; });
+                  return;
+                }
+                final edge = nearestEdge(details.localPosition, size);
+                if (edge >= 0) { setState(() { selectedEdge = edge; }); editEdge(edge); }
+              },
+              onPanStart: (details) { if (!addPointMode) setState(() => draggingVertex = nearestVertex(details.localPosition, size)); },
+              onPanUpdate: (details) { if (draggingVertex >= 0) setState(() { points[draggingVertex] = toWorld(details.localPosition, size); message = 'কোণের অবস্থান পরিবর্তন হচ্ছে'; }); },
+              onPanEnd: (_) => setState(() => draggingVertex = -1),
+              child: CustomPaint(size: Size.infinite, painter: PlotPainter(points: points, showGrid: showGrid, showLengths: showLengths, selectedEdge: selectedEdge)),
+            );
+          })),
+          Container(width: 62, color: const Color(0xFF14262B), child: SingleChildScrollView(child: Column(children: [
+            tool(Icons.touch_app, 'বাহু নির্বাচন', () => setState(() { addPointMode = false; message = 'বাহুতে ট্যাপ করে মাপ সম্পাদনা করুন'; })),
+            tool(Icons.open_with, 'কোণ সরান', () => setState(() { addPointMode = false; message = 'কমলা কোণ ধরে সরান'; }), active: !addPointMode),
+            tool(Icons.add_location_alt, 'কোণ যোগ', () => setState(() { addPointMode = true; message = 'নকশায় ট্যাপ করে নতুন কোণ যোগ করুন'; }), active: addPointMode),
+            tool(Icons.undo, 'শেষ কোণ মুছুন', () => setState(() { if (points.length > 3) points.removeAt(points.length - 2); message = 'শেষের কোণ মুছে ফেলা হয়েছে'; })),
+            tool(Icons.delete_outline, 'নকশা রিসেট', resetPlot),
+            tool(Icons.straighten, 'নির্বাচিত বাহুর মাপ', () => editEdge(selectedEdge.clamp(0, points.length - 1))),
+            tool(Icons.visibility, 'মাপ দেখান/লুকান', () => setState(() => showLengths = !showLengths), active: showLengths),
+            tool(Icons.check_circle_outline, 'নকশা যাচাই', () => setState(() => message = points.length < 3 ? 'কমপক্ষে ৩টি কোণ প্রয়োজন' : 'নকশায় ${points.length}টি কোণ আছে; মাঠের মাপ যাচাই করুন')),
+            tool(Icons.refresh, 'রিফ্রেশ', () => setState(() => message = 'নকশা হালনাগাদ হয়েছে')),
+          ]))),
+        ])),
+        Container(width: double.infinity, padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5), child: Text(message, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11, color: Colors.white60))),
+        Container(margin: const EdgeInsets.fromLTRB(8, 0, 8, 8), padding: const EdgeInsets.all(7), decoration: BoxDecoration(color: const Color(0xFF18383F), border: Border.all(color: const Color(0xFF008F83)), borderRadius: BorderRadius.circular(20)),
+          child: Row(children: [
+            action(Icons.grid_view, 'প্লট তৈরি করে\nবণ্টন করুন', () => allocate('প্লট তৈরি করে বণ্টন')),
+            action(Icons.call_split, 'সরাসরি\nবণ্টন', () => allocate('সরাসরি বণ্টন')),
+            action(Icons.auto_awesome, 'অটোমেটিক\nবণ্টন', () => allocate('অটোমেটিক বণ্টন')),
+          ])),
+      ])),
     );
   }
 
-  Widget _summary(String title, String value) {
-    return Column(
-      children: [
-        Text(
-          title,
-          style: const TextStyle(fontSize: 11, color: Colors.white70),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.bold,
-            color: Colors.tealAccent,
-          ),
-        ),
-      ],
-    );
-  }
+  Widget summary(String label, double value) => Expanded(child: Column(children: [Text(label, style: const TextStyle(color: Colors.white70)), const SizedBox(height: 7),
+    Text(fmt(value), style: const TextStyle(color: mint, fontSize: 21, fontWeight: FontWeight.bold))]));
+
+  Widget tool(IconData icon, String tip, VoidCallback onTap, {bool active = false}) => Padding(padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 6), child: Tooltip(message: tip, child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(14),
+    child: Container(width: 50, height: 56, decoration: BoxDecoration(color: active ? const Color(0xFF009F91) : const Color(0xFF263D46), borderRadius: BorderRadius.circular(14)), child: Icon(icon, size: 26)))));
+
+  Widget action(IconData icon, String label, VoidCallback onTap) => Expanded(child: Padding(padding: const EdgeInsets.all(3), child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(15),
+    child: Container(height: 92, decoration: BoxDecoration(color: const Color(0xFF294A49), borderRadius: BorderRadius.circular(15)), child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(icon, size: 27, color: Colors.white70), const SizedBox(height: 6), Text(label, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, color: Colors.white70))]))));
 }
 
-class SurveyPainter extends CustomPainter {
+class PlotPainter extends CustomPainter {
   final List<Offset> points;
-  final bool closed;
-  final int selectedPoint;
+  final bool showGrid;
+  final bool showLengths;
   final int selectedEdge;
-  final bool showDimensions;
-  final double scale;
-  final Map<int, double> edgeMeasurements;
-
-  SurveyPainter({
-    required this.points,
-    required this.closed,
-    required this.selectedPoint,
-    required this.selectedEdge,
-    required this.showDimensions,
-    required this.scale,
-    required this.edgeMeasurements,
-  });
+  const PlotPainter({required this.points, required this.showGrid, required this.showLengths, required this.selectedEdge});
 
   @override
   void paint(Canvas canvas, Size size) {
-    final gridPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.07)
-      ..strokeWidth = 0.5;
-
-    for (double x = 0; x < size.width; x += 25) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF101817));
+    if (showGrid) {
+      final grid = Paint()..color = Colors.white.withOpacity(.055)..strokeWidth = 1;
+      for (double x = 0; x < size.width; x += 40) canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
+      for (double y = 0; y < size.height; y += 40) canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
     }
-    for (double y = 0; y < size.height; y += 25) {
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
-    }
-
-    if (points.isEmpty) {
-      _text(
-        canvas,
-        'জমির সীমানা আঁকতে এখানে ট্যাপ করুন',
-        Offset(size.width / 2, size.height / 2),
-        Colors.white70,
-        13,
-      );
-      return;
-    }
-
-    final linePaint = Paint()
-      ..color = Colors.tealAccent
-      ..strokeWidth = 3
-      ..style = PaintingStyle.stroke;
-    final fillPaint = Paint()
-      ..color = Colors.teal.withValues(alpha: 0.17)
-      ..style = PaintingStyle.fill;
-
-    final path = Path()..moveTo(points.first.dx, points.first.dy);
-    for (int i = 1; i < points.length; i++) {
-      path.lineTo(points[i].dx, points[i].dy);
-    }
-    if (closed && points.length >= 3) {
-      path.close();
-      canvas.drawPath(path, fillPaint);
-    }
-    canvas.drawPath(path, linePaint);
-    if (closed) canvas.drawLine(points.last, points.first, linePaint);
-
-    final pointPaint = Paint()
-      ..color = Colors.orangeAccent
-      ..style = PaintingStyle.fill;
-
-    for (int i = 0; i < points.length; i++) {
-      canvas.drawCircle(points[i], 6, pointPaint);
-      final next = (i + 1) % points.length;
-      if (showDimensions && (closed || i < points.length - 1)) {
-        final mid = Offset(
-          (points[i].dx + points[next].dx) / 2,
-          (points[i].dy + points[next].dy) / 2,
-        );
-        final length = edgeMeasurements[i] ??
-            (points[next] - points[i]).distance * scale;
-        _text(
-          canvas,
-          '${length.toStringAsFixed(2)} ft',
-          mid,
-          selectedEdge == i ? Colors.orangeAccent : Colors.white,
-          11,
-        );
+    if (points.length < 2) return;
+    final xs = points.map((p) => p.dx); final ys = points.map((p) => p.dy);
+    final bounds = Rect.fromLTRB(xs.reduce(math.min) - 20, ys.reduce(math.min) - 20, xs.reduce(math.max) + 20, ys.reduce(math.max) + 20);
+    final scale = math.min((size.width - 44) / bounds.width, (size.height - 44) / bounds.height);
+    final ox = (size.width - bounds.width * scale) / 2 - bounds.left * scale;
+    final oy = (size.height - bounds.height * scale) / 2 - bounds.top * scale;
+    Offset map(Offset p) => Offset(p.dx * scale + ox, p.dy * scale + oy);
+    final path = Path()..moveTo(map(points.first).dx, map(points.first).dy);
+    for (final p in points.skip(1)) path.lineTo(map(p).dx, map(p).dy);
+    path.close();
+    canvas.drawPath(path, Paint()..color = const Color(0xFF00BFA5).withOpacity(.13));
+    canvas.drawPath(path, Paint()..color = const Color(0xFF64FFDA)..style = PaintingStyle.stroke..strokeWidth = 3.5);
+    for (var i = 0; i < points.length; i++) {
+      final a = map(points[i]); final b = map(points[(i + 1) % points.length]);
+      if (i == selectedEdge) canvas.drawLine(a, b, Paint()..color = Colors.orangeAccent..strokeWidth = 5);
+      if (showLengths) {
+        final mid = Offset((a.dx + b.dx) / 2, (a.dy + b.dy) / 2 - 15);
+        final len = (points[(i + 1) % points.length] - points[i]).distance;
+        final painter = TextPainter(text: TextSpan(text: '${len.toStringAsFixed(2)} ft', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold, shadows: [Shadow(color: Colors.black, blurRadius: 4)])), textDirection: TextDirection.ltr)..layout();
+        painter.paint(canvas, mid - Offset(painter.width / 2, painter.height / 2));
       }
-    }
-
-    if (selectedPoint >= 0 && selectedPoint < points.length) {
-      canvas.drawCircle(
-        points[selectedPoint],
-        11,
-        Paint()
-          ..color = Colors.yellowAccent
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2,
-      );
+      canvas.drawCircle(a, 8, Paint()..color = const Color(0xFFFFB347));
+      canvas.drawCircle(a, 8, Paint()..color = Colors.white38..style = PaintingStyle.stroke);
     }
   }
-
-  void _text(
-    Canvas canvas,
-    String value,
-    Offset position,
-    Color color,
-    double fontSize,
-  ) {
-    final painter = TextPainter(
-      text: TextSpan(
-        text: value,
-        style: TextStyle(
-          color: color,
-          fontSize: fontSize,
-          fontWeight: FontWeight.bold,
-          backgroundColor: const Color(0xAA102A36),
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    painter.paint(
-      canvas,
-      Offset(
-        position.dx - painter.width / 2,
-        position.dy - painter.height / 2 - 12,
-      ),
-    );
-  }
-
   @override
-  bool shouldRepaint(covariant SurveyPainter oldDelegate) => true;
+  bool shouldRepaint(covariant PlotPainter oldDelegate) => true;
 }
